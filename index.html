@@ -64,7 +64,7 @@ button{font:inherit;color:inherit}
   transform:translateX(-50%) translateY(calc(var(--p) * -5%)) scale(calc(1 + var(--p) * .05));transform-origin:50% 30%;
   filter:blur(calc(var(--p) * 2px))}
 .layer{position:absolute;inset:0}
-.layer img:not(.t),.layer video,.fill{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;
+.layer img:not(.t),.layer canvas,.fill{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;
   user-select:none;-webkit-user-drag:none;pointer-events:none}
 #page2{z-index:1;background:var(--paper)}
 .t{position:absolute;height:auto;opacity:0;transform:scale(1.045);transform-origin:50% 35%;filter:blur(3px);pointer-events:none;user-select:none;
@@ -91,7 +91,6 @@ button{font:inherit;color:inherit}
 #stage.glint #glint{opacity:1;animation:sweep 6.5s ease-in-out infinite}
 @keyframes sweep{0%{background-position:130% 0}38%,100%{background-position:-30% 0}}
 #env{z-index:3;background:#ece3d9;transition:opacity 1.6s ease-in-out}
-#env video{background:#ece3d9}
 #stage.fade #env{opacity:0}
 #stage.gone #env{display:none}
 #seal{all:unset;position:absolute;z-index:7;left:51.5%;top:50.4%;width:29%;aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;cursor:pointer}
@@ -448,7 +447,8 @@ button{font:inherit;color:inherit}
       <p class="t n n-b" id="nameB"></p>
     </section>
     <div class="layer" id="env" aria-hidden="true">
-      <video id="vid" poster="img/poster.webp" muted playsinline webkit-playsinline preload="auto"></video>
+      <img class="fill" src="img/poster.webp" alt="">
+      <canvas id="vid" width="540" height="960"></canvas>
     </div>
     <button id="seal" aria-label="Chạm vào con dấu sáp để mở thiệp"></button>
     <div id="hint">Chạm để mở thiệp</div>
@@ -726,7 +726,7 @@ var CONFIG = {
 <script>
 /* ================= TRANG MỞ ĐẦU: phong bì, bướm, Save the Date, nhạc ================= */
 (function(){
-  var stage=document.getElementById('stage'),seal=document.getElementById('seal'),vid=document.getElementById('vid'),
+  var stage=document.getElementById('stage'),seal=document.getElementById('seal'),vid=framePlayer(document.getElementById('vid')),
       art=document.getElementById('art'),fly=document.getElementById('fly'),wings=fly.querySelector('.wings'),
       root=document.documentElement,flow=document.getElementById('flow'),fx=document.getElementById('sweepfx'),
       reduce=window.matchMedia('(prefers-reduced-motion:reduce)').matches,opened=false,readyDone=false;
@@ -746,11 +746,52 @@ var CONFIG = {
   function dec(){ if(--pend<=0) ready(); }
   var pg=document.querySelector('#page2 .fill');
   if(pg.complete)dec();else{pg.addEventListener('load',dec);pg.addEventListener('error',dec);}
-  function loadBlob(url,done,fail){
-    try{fetch(url).then(function(r){if(!r.ok)throw 0;return r.blob();})
-      .then(function(b){done(URL.createObjectURL(b));}).catch(fail);}catch(e){fail();}
+  /* Video mở thiệp phát bằng chuỗi khung hình trên canvas. Không dùng thẻ <video>: trên iPhone,
+     webview trong app tự đẩy <video> ra trình phát toàn màn hình, che mất bướm và Save the Date. */
+  function framePlayer(cv){
+    var ctx=cv.getContext('2d'),blobs=null,fps=24,cache={},AHEAD=14,on={},
+        P={currentTime:0,ended:false,addEventListener:function(n,f){(on[n]=on[n]||[]).push(f);}};
+    function emit(n){(on[n]||[]).forEach(function(f){f();});}
+    function load(i){
+      if(cache[i])return;
+      var c=cache[i]={img:null};
+      function ok(x){c.img=x;}
+      function viaImg(){var im=new Image(),u=URL.createObjectURL(blobs[i]);
+        im.onload=function(){URL.revokeObjectURL(u);ok(im);};im.onerror=function(){c.bad=true;};im.src=u;}
+      if(window.createImageBitmap)createImageBitmap(blobs[i]).then(ok,viaImg);else viaImg();
+    }
+    function drop(i){var c=cache[i];if(c&&c.img&&c.img.close)c.img.close();delete cache[i];}
+    var loaded=fetch('vid/open-frames.json').then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(j){
+      fps=j.fps;cv.width=j.w;cv.height=j.h;
+      blobs=j.frames.map(function(b){var s=atob(b),a=new Uint8Array(s.length),k=s.length;while(k--)a[k]=s.charCodeAt(k);return new Blob([a],{type:'image/webp'});});
+      for(var i=0;i<AHEAD&&i<blobs.length;i++)load(i);
+    });
+    P.loaded=loaded;
+    P.play=function(){
+      return loaded.then(function(){
+        var t=0,last=null,shown=-1,N=blobs.length;
+        function tick(ts){
+          var dt=last===null?0:Math.min(.05,(ts-last)/1000);last=ts;
+          var want=Math.min(N-1,Math.floor((t+dt)*fps));
+          for(var i=want;i<Math.min(N,want+AHEAD);i++)load(i);
+          var c=cache[want];
+          if(c&&c.bad){emit('error');return;}
+          if(c&&c.img){   // khung chưa giải mã kịp thì đồng hồ đứng chờ, không nhảy cóc
+            t+=dt;
+            if(want!==shown){ctx.drawImage(c.img,0,0,cv.width,cv.height);
+              for(var k in cache)if(+k<want)drop(+k);
+              shown=want;}
+          }
+          P.currentTime=t;
+          if(t>=N/fps){P.ended=true;emit('ended');return;}
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      });
+    };
+    return P;
   }
-  loadBlob('vid/open.mp4',function(u){vid.src=u;vid.load();dec();},function(){vid.src='vid/open.mp4';vid.load();dec();});
+  vid.loaded.then(dec,dec);
   setTimeout(ready,2500);
 
   function fit(){var W=art.clientWidth*.86;[].forEach.call(document.querySelectorAll('.n-a,.n-b'),function(el){
